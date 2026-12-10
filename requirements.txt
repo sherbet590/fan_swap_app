@@ -1,4 +1,5 @@
 streamlit
 supabase
-numpy
 pandas
+matplotlib
+python-dotenv
