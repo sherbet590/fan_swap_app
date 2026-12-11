@@ -3,3 +3,4 @@ supabase
 pandas
 matplotlib
 python-dotenv
+pillow

@@ -1,12 +1,14 @@
 import uuid
-import streamlit as st
-from supabase import create_client, Client
+import io
+import streamlit as st # pyright: ignore[reportMissingImports]
+from supabase import create_client, Client # pyright: ignore[reportMissingImports]
 from datetime import datetime, timedelta, timezone
-import pandas as pd
-import matplotlib.pyplot as plt
+import pandas as pd # pyright: ignore[reportMissingModuleSource]
+import matplotlib.pyplot as plt # pyright: ignore[reportMissingModuleSource]
+from PIL import Image, ImageOps # pyright: ignore[reportMissingModuleSource]
 import os
 from pathlib import Path
-from dotenv import load_dotenv
+from dotenv import load_dotenv # pyright: ignore[reportMissingImports]
 
 base_path = Path(__file__).parent
 env_file = base_path / ".env"
@@ -14,9 +16,9 @@ if env_file.exists():
     load_dotenv(dotenv_path=env_file)
 
 # 优先级：本地.env（你电脑漫展现场） > streamlit secrets（公网网页）
-SUPABASE_URL = os.getenv("SUPABASE_URL") or st.secrets.get("SUPABASE_URL")
-SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY") or st.secrets.get("SUPABASE_ANON_KEY")
-SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or st.secrets.get("SUPABASE_SERVICE_ROLE_KEY")
+SUPABASE_URL = st.secrets.get("SUPABASE_URL") or os.getenv("SUPABASE_URL")
+SUPABASE_ANON_KEY = st.secrets.get("SUPABASE_ANON_KEY") or os.getenv("SUPABASE_ANON_KEY")
+SUPABASE_SERVICE_ROLE_KEY = st.secrets.get("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
 
 @st.cache_resource
 def get_supabase() -> Client:
@@ -292,13 +294,47 @@ with tab1:
     stock = st.number_input("准备数量", min_value=1, value=10)
     descr = st.text_area("简单介绍")
     is_traveler = st.checkbox("游场（无固定摊位）")
-    files = st.file_uploader("上传图片", type=["png","jpg","jpeg"], accept_multiple_files=True)
-    img_urls = []
+   # 多图预览状态初始化
+if "preview_img_list" not in st.session_state:
+    st.session_state["preview_img_list"] = []
+
+files = st.file_uploader("上传图片", type=["png","jpg","jpeg"], accept_multiple_files=True)
+
+if files:
+    preview_list = []
+    try:
+        for f in files:
+            img = Image.open(f)
+            img = ImageOps.exif_transpose(img) # 修正苹果拍照旋转
+            max_width = 1200
+            if img.width > max_width:
+                ratio = max_width / img.width
+                new_size = (int(img.width * ratio), int(img.height * ratio))
+                img = img.resize(new_size, Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            if img.format == "PNG":
+                img.save(buf, format="PNG")
+            else:
+                img.save(buf, format="JPEG", quality=85)
+            buf.seek(0)
+            preview_list.append(buf.getvalue())
+        st.session_state["preview_img_list"] = preview_list
+    except Exception as e:
+        st.error(f"图片预处理失败：{e}")
+
+# 渲染预览
+if st.session_state["preview_img_list"]:
+    st.write("预览：")
+    for b in st.session_state["preview_img_list"]:
+        st.image(b, width=200)
+
+# 发布按钮：点击才批量上传到 Supabase storage
+img_urls = []
+if st.button("发布"):
     if files:
         for f in files:
             img_urls.append(upload_image_to_storage(f))
         st.success(f"{len(img_urls)}张图片上传完成")
-    if st.button("发布"):
         supabase.table("goods").insert({
             "owner_id": uid,
             "name": name,
@@ -309,7 +345,10 @@ with tab1:
             "is_traveler": is_traveler,
             "image_urls": img_urls
         }).execute()
-        st.success("发布成功，可以去侧边栏【个人中心】查看管理你的无料")
+        st.success("发布成功，可以去侧边栏【个人中心】查看你的无料")
+        # 提交后清空预览
+        st.session_state["preview_img_list"] = []
+        st.rerun()
 
 # Tab2 交换广场｜筛选 + 加权排序
 with tab2:
