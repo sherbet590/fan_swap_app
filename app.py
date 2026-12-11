@@ -16,50 +16,82 @@ st.set_page_config(
     initial_sidebar_state="auto"
 )
 
-# Ins简约社交风CSS + 移动端响应式媒体查询
+# ===================== 增量CSS：简洁二次元社交风，保留原有全部布局逻辑 =====================
 st.markdown("""
 <style>
+/* 基础容器 */
 .block-container {
     padding-top: 1.2rem;
-    max-width: 1280px;
+    max-width: 1300px;
 }
+
+/* 卡片容器 二次元柔和圆角+轻阴影，不改动布局结构 */
+[data-testid="stContainer"] {
+    border-radius: 18px !important;
+    box-shadow: 0 3px 14px rgba(130, 110, 180, 0.09) !important;
+    padding:1.1rem !important;
+    border: 0px;
+    background-color: #ffffff;
+}
+
+/* 按钮美化，柔和紫调，不覆盖交互逻辑 */
 div.stButton > button:first-child {
     width:100%;
-    border-radius: 10px;
+    border-radius: 14px;
     border:none;
-    transition: 0.2s ease;
+    transition: 0.22s ease;
+    background-color: #7c68b8;
+    color:#ffffff;
+    font-weight:500;
 }
 div.stButton > button:first-child:hover {
-    transform: translateY(-1px);
-    box-shadow:0 2px 8px rgba(0,0,0,0.12);
+    transform: translateY(-2px);
+    box-shadow:0 4px 12px rgba(124, 104, 184, 0.25);
+    background-color:#6a57a3;
 }
-[data-testid="stContainer"] {
-    border-radius:14px;
-    box-shadow: 0 2px 10px rgba(0,0,0,0.07);
-    padding:1rem !important;
-    border:0px;
-}
+
+/* 图片圆角 */
 div[data-testid="stImage"] img {
     max-width:100% !important;
     height:auto !important;
-    border-radius:8px;
-}
-.stMarkdown h1,.stMarkdown h2,.stMarkdown h3 {
-    margin-top:0.4rem;
-}
-.st-expander {
     border-radius:12px;
 }
-/* 移动端适配 屏幕小于768px */
+
+/* 标题间距微调 */
+.stMarkdown h1,.stMarkdown h2,.stMarkdown h3 {
+    margin-top:0.4rem;
+    color:#42346b;
+}
+
+/* 折叠面板 */
+.st-expander {
+    border-radius:14px;
+}
+
+/* 侧边栏微调 */
+section[data-testid="stSidebar"] {
+    background-color:#f7f5fc;
+}
+
+/* 标签页tab样式 */
+button[data-baseweb="tab"] {
+    border-radius:10px 10px 0 0;
+}
+
+/* ==========移动端适配 屏幕小于768px，原有逻辑保留========== */
 @media (max-width:768px) {
     .block-container {
-        padding-left: 0.5rem !important;
-        padding-right: 0.5rem !important;
-        padding-top:0.8rem;
+        padding-left: 0.4rem !important;
+        padding-right: 0.4rem !important;
+        padding-top:0.7rem;
     }
     div[data-testid="column"] {
         width:100% !important;
         flex: unset !important;
+    }
+    [data-testid="stContainer"]{
+        padding:0.8rem !important;
+        border-radius:14px !important;
     }
 }
 </style>
@@ -74,16 +106,21 @@ SUPABASE_URL = st.secrets.get("SUPABASE_URL") or os.getenv("SUPABASE_URL")
 SUPABASE_ANON_KEY = st.secrets.get("SUPABASE_ANON_KEY") or os.getenv("SUPABASE_ANON_KEY")
 SUPABASE_SERVICE_ROLE_KEY = st.secrets.get("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
 
+
 @st.cache_resource
 def get_supabase() -> Client:
     if not SUPABASE_URL or not SUPABASE_ANON_KEY:
         raise RuntimeError("环境变量读取失败，请检查.env配置")
     return create_client(SUPABASE_URL, SUPABASE_ANON_KEY)
+
+
 supabase = get_supabase()
+
 
 @st.cache_resource(show_spinner=False)
 def get_admin_supabase() -> Client:
     return create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+
 
 COST_TIER = {
     1: {"name": "普通纸制品", "base": 2},
@@ -96,8 +133,8 @@ MAX_TEXT_LEN_SHORT = 200
 MAX_TEXT_LEN_LONG = 1200
 MAX_IMAGE_SIZE_MB = 5
 
-# --------------------------缓存查询优化--------------------------
-@st.cache_data(ttl=30)
+# --------------------------缓存查询优化【调长TTL提升加载速度】--------------------------
+@st.cache_data(ttl=45)
 def get_want_counts_cached():
     rows = supabase.table("want_votes").select("good_id").execute().data or []
     cnt = {}
@@ -106,12 +143,14 @@ def get_want_counts_cached():
         cnt[gid] = cnt.get(gid, 0) + 1
     return cnt
 
-@st.cache_data(ttl=30)
+
+@st.cache_data(ttl=40)
 def get_goods_cached():
     res = supabase.table("goods").select("*").order("created_at", desc=True).execute()
     return res.data or []
 
-@st.cache_data(ttl=25)
+
+@st.cache_data(ttl=35)
 def get_user_cached(user_id: str):
     try:
         r = supabase.table("users").select("*").eq("id", user_id).execute()
@@ -119,10 +158,12 @@ def get_user_cached(user_id: str):
     except Exception:
         return None
 
-@st.cache_data(ttl=20)
+
+@st.cache_data(ttl=30)
 def get_comments_good(good_id):
     res = supabase.table("comment").select("*,users(nickname)").eq("goods_id", good_id).order("created_at", desc=True).execute()
     return res.data or []
+
 
 # --------------------------工具函数--------------------------
 def get_current_supabase_user():
@@ -134,9 +175,11 @@ def get_current_supabase_user():
     except Exception:
         return None
 
+
 def user_has_wanted(user_id: str, good_id: str) -> bool:
     resp = supabase.table("want_votes").select("id").eq("user_id", user_id).eq("good_id", good_id).execute()
     return len(resp.data) > 0
+
 
 def fetch_my_votes(uid):
     if not uid:
@@ -144,6 +187,7 @@ def fetch_my_votes(uid):
     res = supabase.table("want_votes").select("good_id").eq("user_id", str(uid)).execute()
     voted = {r["good_id"] for r in res.data or []}
     return voted
+
 
 def toggle_vote(good_id, uid):
     voted = fetch_my_votes(uid)
@@ -154,12 +198,15 @@ def toggle_vote(good_id, uid):
         supabase.table("want_votes").insert({"good_id": good_id, "user_id": str(uid)}).execute()
         return True
 
+
 def delete_good(good_id):
     supabase.table("goods").delete().eq("id", good_id).execute()
+
 
 def get_my_goods(user_uid):
     res = supabase.table("goods").select("*").eq("owner_id", str(user_uid)).execute()
     return res.data or []
+
 
 def upload_image_to_storage(file):
     import uuid
@@ -167,7 +214,7 @@ def upload_image_to_storage(file):
     if size_mb > MAX_IMAGE_SIZE_MB:
         raise ValueError(f"图片过大，最大允许 {MAX_IMAGE_SIZE_MB}MB")
     ext = os.path.splitext(file.name)[1].lower()
-    if ext not in (".jpg",".jpeg",".png"):
+    if ext not in (".jpg", ".jpeg", ".png"):
         raise ValueError("仅支持 jpg / png 图片格式")
     safe_name = f"{uuid.uuid4().hex}_{file.name.encode('ascii','ignore').decode('ascii')}"
     path = safe_name
@@ -175,8 +222,10 @@ def upload_image_to_storage(file):
     url = supabase.storage.from_("wuliao_images").get_public_url(path)
     return url
 
+
 def add_want(user_id, good_id):
     supabase.table("want_votes").insert({"good_id": good_id, "user_id": user_id}).execute()
+
 
 def update_user_reputation(user_id, delta):
     u = get_user_cached(user_id)
@@ -186,17 +235,22 @@ def update_user_reputation(user_id, delta):
     supabase.table("users").update({"reputation": new_rep}).eq("id", user_id).execute()
     get_user_cached.clear()
 
+
 def update_user_credit(user_id, new_credit):
     supabase.table("users").update({"credit": new_credit}).eq("id", user_id).execute()
+
 
 def get_swap_requests():
     return supabase.table("swap_requests").select("*").execute().data or []
 
+
 def insert_swap_req(req):
     supabase.table("swap_requests").insert(req).execute()
 
+
 def update_swap_req(req_id, payload):
     supabase.table("swap_requests").update(payload).eq("id", req_id).execute()
+
 
 def insert_swap_log(log):
     base_log = {
@@ -212,28 +266,34 @@ def insert_swap_log(log):
     }
     supabase.table("swap_logs").insert(base_log).execute()
 
+
 def get_swap_logs_my(uid):
     res = supabase.table("swap_logs").select("*").or_(f"me_uid.eq.{uid},other_uid.eq.{uid}").execute()
     return res.data or []
 
+
 def insert_report(report):
     supabase.table("reports").insert(report).execute()
+
 
 def get_free_intents():
     return supabase.table("free_intents").select("*").execute().data or []
 
+
 def insert_free_intent(intent):
     supabase.table("free_intents").insert(intent).execute()
+
 
 def get_location_broadcasts():
     now = datetime.now(timezone.utc)
     rows = supabase.table("location_broadcast").select("*").execute().data or []
     valid = []
     for x in rows:
-        dt = datetime.fromisoformat(x["expire_at"].replace("Z","+00:00"))
+        dt = datetime.fromisoformat(x["expire_at"].replace("Z", "+00:00"))
         if dt > now:
             valid.append(x)
     return valid
+
 
 def set_location_broadcast(user_id, area, expire: datetime):
     supabase.table("location_broadcast").upsert({
@@ -242,11 +302,14 @@ def set_location_broadcast(user_id, area, expire: datetime):
         "expire_at": expire.isoformat()
     }).execute()
 
+
 def get_rouza_codes():
     return supabase.table("rouza_codes").select("*").execute().data or []
 
+
 def insert_rouza_code(rc):
     supabase.table("rouza_codes").insert(rc).execute()
+
 
 def get_item_effective_point(item):
     custom_unit_cost = item.get("custom_unit_cost")
@@ -261,6 +324,7 @@ def get_item_effective_point(item):
     multiplier = min(1 + ratio * 0.3, MAX_PREMIUM_RATIO)
     return round(base * multiplier, 2)
 
+
 def get_item_sort_score(item):
     want_cnt = get_want_counts_cached().get(item["id"], 0)
     supply = max(1, item["stock"])
@@ -269,43 +333,52 @@ def get_item_sort_score(item):
     rep = float(owner["reputation"]) if owner else 0
     return round(scarcity * 0.6 + rep * 0.008, 3)
 
+
 def utc_to_local_str(iso_str):
     try:
-        dt = datetime.fromisoformat(iso_str.replace("Z","+00:00"))
+        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
         local = dt.astimezone()
         return local.strftime("%Y‑%m‑%d %H:%M")
     except Exception:
         return iso_str
 
-# 图片公共处理
+
+# 图片公共处理【修复手机RGBA报错，原有缩放、EXIF校正全部保留】
 def process_img_files(files):
     preview_list = []
     if not files:
         return preview_list
     try:
         for f in files:
-            size_mb = f.size/(1024*1024)
+            size_mb = f.size / (1024 * 1024)
             if size_mb > MAX_IMAGE_SIZE_MB:
                 st.warning(f"跳过图片 {f.name}，超过{MAX_IMAGE_SIZE_MB}MB限制")
                 continue
             img = Image.open(f)
             img = ImageOps.exif_transpose(img)
+
+            # 修复手机PNG透明RGBA报错：透明垫白色底色
+            if img.mode == "RGBA":
+                bg = Image.new("RGB", img.size, (255, 255, 255))
+                bg.paste(img, mask=img.split()[3])
+                img = bg
+            elif img.mode != "RGB":
+                img = img.convert("RGB")
+
             max_width = 1200
             if img.width > max_width:
                 ratio = max_width / img.width
-                new_size = (int(img.width*ratio), int(img.height*ratio))
+                new_size = (int(img.width * ratio), int(img.height * ratio))
                 img = img.resize(new_size, Image.Resampling.LANCZOS)
+
             buf = io.BytesIO()
-            fmt = img.format if img.format else "JPEG"
-            if fmt == "PNG":
-                img.save(buf, format="PNG")
-            else:
-                img.save(buf, format="JPEG", quality=85)
+            img.save(buf, format="JPEG", quality=85)
             buf.seek(0)
             preview_list.append(buf.getvalue())
     except Exception as e:
         st.error(f"图片预处理失败:{e}")
     return preview_list
+
 
 # --------------------------会话状态--------------------------
 if "preview_img_list" not in st.session_state:
@@ -380,26 +453,22 @@ if st.session_state.user is None:
 # ======================已登录处理======================
 current_auth_user = st.session_state.user
 uid = current_auth_user.id
-
 profile_resp = supabase.table("users").select("*").eq("id", uid).execute()
 data = profile_resp.data
 if not data:
     meta_nick = current_auth_user.user_metadata.get("nickname", "匿名")
-    supabase.table("users").insert({"id": uid, "nickname": meta_nick, "bio":""}).execute()
+    supabase.table("users").insert({"id": uid, "nickname": meta_nick, "bio": ""}).execute()
     get_user_cached.clear()
     profile_resp = supabase.table("users").select("*").eq("id", uid).execute()
     data = profile_resp.data
-
 if not data:
     st.error("无法读取用户资料，请重新注册")
     supabase.auth.sign_out()
     st.session_state.user = None
     st.rerun()
-
 profile = data[0]
 nickname = profile.get("nickname")
-bio = profile.get("bio","")
-
+bio = profile.get("bio", "")
 if not nickname:
     st.title("漫展无料交换平台")
     st.warning("请先设置你的对外昵称(CN)，才能正常使用平台")
@@ -409,9 +478,7 @@ if not nickname:
         get_user_cached.clear()
         st.rerun()
     st.stop()
-
 is_fair_admin = profile.get("is_fair_admin", False)
-
 # 侧边栏
 with st.sidebar:
     st.subheader(nickname)
@@ -423,13 +490,11 @@ with st.sidebar:
         supabase.auth.sign_out()
         st.session_state.user = None
         st.rerun()
-
 st.title("漫展无料交换平台")
 st.divider()
 tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
     "发布无料", "交换广场", "自由交换区", "柔造码区", "现场附近", "统计可视化", "个人中心"
 ])
-
 # ==========Tab1 发布无料【自定义成本 + 输入长度限制 +图片校验】==========
 with tab1:
     st.subheader("发布你的无料物料")
@@ -492,7 +557,6 @@ with tab1:
                     st.toast("发布成功，可以前往个人中心查看你的无料", icon="✅")
                     st.session_state["preview_img_list"] = []
                     st.rerun()
-
 # ==========Tab2 交换广场【原地取消想要 + st.dialog物料详情弹窗】==========
 with tab2:
     st.subheader("交换广场｜筛选 + 加权排序")
@@ -528,7 +592,6 @@ with tab2:
         else:
             goods = []
             st.warning("你还没有开启附近广播")
-
     def get_scarcity(it):
         cnt = get_want_counts_cached().get(it["id"], 0)
         return cnt / max(1, it["stock"])
@@ -537,7 +600,6 @@ with tab2:
         return float(u["reputation"]) if u else 0
     def get_price(it):
         return get_item_effective_point(it)
-
     if sort_opt == "综合加权":
         goods = sorted(goods, key=get_item_sort_score, reverse=True)
     elif sort_opt == "稀缺度优先":
@@ -548,7 +610,6 @@ with tab2:
         goods = sorted(goods, key=get_price, reverse=False)
     elif sort_opt == "预估积分降序":
         goods = sorted(goods, key=get_price, reverse=True)
-
     want_count_map = get_want_counts_cached()
     report_reason_options = [
         "恶意抬高无料交换积分牟利",
@@ -557,7 +618,6 @@ with tab2:
         "骚扰言语",
         "其他"
     ]
-
     if not goods:
         st.info("暂无符合条件的无料")
     for it in goods:
@@ -668,7 +728,6 @@ with tab2:
                 st.toast("评论发布成功", icon="✅")
                 st.rerun()
         st.divider()
-
     # 发起交换意向
     st.subheader("发起交换意向（渠道：意向卡）")
     goods_all = get_goods_cached()
@@ -728,7 +787,6 @@ with tab2:
                 "other_uid": r["to_uid"]
             })
             st.success("交换意向已达成，请前往个人中心交换历史手动确认交换属实")
-
 # ==========Tab3 自由交换区==========
 with tab3:
     st.subheader("自由交换区")
@@ -753,7 +811,6 @@ with tab3:
                 })
                 st.toast("交换记录已保存",icon="✅")
                 st.rerun()
-
 # ==========Tab4 柔造码区==========
 with tab4:
     st.subheader("柔造码专区")
@@ -810,7 +867,6 @@ with tab4:
                 })
                 st.toast("交换记录已保存",icon="✅")
                 st.rerun()
-
 # ==========Tab5 现场附近==========
 with tab5:
     st.subheader("附近广播")
@@ -841,7 +897,6 @@ with tab5:
                 })
                 st.toast("交换记录已保存",icon="✅")
                 st.rerun()
-
 # ==========Tab6 统计可视化==========
 with tab6:
     st.subheader("指标统计")
@@ -864,7 +919,6 @@ with tab6:
         axes[2].set_title("想要热度分布")
         plt.tight_layout()
         st.pyplot(fig)
-
 # ==========Tab7 个人中心==========
 with tab7:
     st.subheader("个人中心")
