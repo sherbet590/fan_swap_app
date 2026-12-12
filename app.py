@@ -8,29 +8,34 @@ from PIL import Image, ImageOps
 import os
 from pathlib import Path
 from dotenv import load_dotenv
-# 页面全局配置
+
 st.set_page_config(
     page_title="漫展无料交换平台",
     layout="wide",
     initial_sidebar_state="auto"
 )
-# ===================== 增量CSS：简洁二次元社交风，保留原有全部布局逻辑 =====================
+
 st.markdown("""
 <style>
-/* 基础容器 */
 .block-container {
     padding-top: 1.2rem;
     max-width: 1300px;
 }
-/* 卡片容器 二次元柔和圆角+轻阴影，不改动布局结构 */
-[data-testid="stContainer"] {
-    border-radius: 18px !important;
-    box-shadow: 0 3px 14px rgba(130, 110, 180, 0.09) !important;
-    padding:1.1rem !important;
-    border: 0px;
-    background-color: #ffffff;
+.card-wrap{
+    border-radius:14px;
+    background:#ffffff;
+    box-shadow:0 2px 8px rgba(0,0,0,0.07);
+    overflow:hidden;
+    margin-bottom:14px;
 }
-/* 按钮美化，柔和紫调，不覆盖交互逻辑 */
+.card-img-box img{
+    width:100%;
+    height:200px;
+    object-fit:cover;
+}
+.card-body{
+    padding:12px;
+}
 div.stButton > button:first-child {
     width:100%;
     border-radius: 14px;
@@ -45,43 +50,24 @@ div.stButton > button:first-child:hover {
     box-shadow:0 4px 12px rgba(124, 104, 184, 0.25);
     background-color:#6a57a3;
 }
-/* 图片圆角 */
 div[data-testid="stImage"] img {
-    max-width:100% !important;
-    height:auto !important;
-    border-radius:12px;
+    border-radius:8px;
 }
-/* 标题间距微调 */
 .stMarkdown h1,.stMarkdown h2,.stMarkdown h3 {
     margin-top:0.4rem;
     color:#42346b;
 }
-/* 折叠面板 */
-.st-expander {
-    border-radius:14px;
-}
-/* 侧边栏微调 */
 section[data-testid="stSidebar"] {
     background-color:#f7f5fc;
 }
-/* 标签页tab样式 */
-button[data-baseweb="tab"] {
-    border-radius:10px 10px 0 0;
-}
-/* ==========移动端适配 屏幕小于768px，原有逻辑保留========== */
 @media (max-width:768px) {
     .block-container {
         padding-left: 0.4rem !important;
         padding-right: 0.4rem !important;
         padding-top:0.7rem;
     }
-    div[data-testid="column"] {
-        width:100% !important;
-        flex: unset !important;
-    }
-    [data-testid="stContainer"]{
-        padding:0.8rem !important;
-        border-radius:14px !important;
+    .card-img-box img{
+        height:170px;
     }
 }
 </style>
@@ -119,7 +105,6 @@ MAX_TEXT_LEN_SHORT = 200
 MAX_TEXT_LEN_LONG = 1200
 MAX_IMAGE_SIZE_MB = 5
 
-# --------------------------缓存查询优化【调长TTL提升加载速度】--------------------------
 @st.cache_data(ttl=45)
 def get_want_counts_cached():
     rows = supabase.table("want_votes").select("good_id").execute().data or []
@@ -131,7 +116,7 @@ def get_want_counts_cached():
 
 @st.cache_data(ttl=40)
 def get_goods_cached():
-    res = supabase.table("goods").select("*").order("created_at", desc=True).execute()
+    res = supabase.table("goods").select("*").eq("is_public", True).order("created_at", desc=True).execute()
     return res.data or []
 
 @st.cache_data(ttl=30)
@@ -147,7 +132,19 @@ def get_comments_good(good_id):
     res = supabase.table("comment").select("*,users(nickname)").eq("goods_id", good_id).order("created_at", desc=True).execute()
     return res.data or []
 
-# --------------------------工具函数--------------------------
+@st.cache_data(ttl=20)
+def get_my_blocked_uids(uid):
+    res = supabase.table("block_list").select("*").eq("blocker_id", str(uid)).execute()
+    block_records = res.data or []
+    if not block_records:
+        return []
+    blocked_ids = [r["blocked_id"] for r in block_records]
+    profile_res = supabase.table("users").select("id, nickname").in_("id", blocked_ids).execute()
+    profile_map = {p["id"]: p for p in profile_res.data or []}
+    for item in block_records:
+        item["blocked"] = profile_map.get(item["blocked_id"])
+    return block_records
+
 def get_current_supabase_user():
     try:
         session = supabase.auth.get_session()
@@ -156,6 +153,17 @@ def get_current_supabase_user():
         return None
     except Exception:
         return None
+
+def toggle_block_user(blocker_uid: str, blocked_uid: str):
+    exist = supabase.table("block_list").select("id").eq("blocker_id", str(blocker_uid)).eq("blocked_id", str(blocked_uid)).execute().data
+    if exist:
+        supabase.table("block_list").delete().eq("id", exist[0]["id"]).execute()
+        get_my_blocked_uids.clear()
+        return False
+    else:
+        supabase.table("block_list").insert({"blocker_id": str(blocker_uid), "blocked_id": str(blocked_uid)}).execute()
+        get_my_blocked_uids.clear()
+        return True
 
 def user_has_wanted(user_id: str, good_id: str) -> bool:
     resp = supabase.table("want_votes").select("id").eq("user_id", user_id).eq("good_id", good_id).execute()
@@ -208,7 +216,6 @@ def _auto_compress(data: bytes, max_mb: float):
         img = ImageOps.exif_transpose(img)
     except Exception:
         raise ValueError("无法识别的图片格式，请换 jpg / png，手机HEIC请转格式后上传")
-    # 透明通道处理
     if img.mode in ("RGBA", "LA", "P"):
         rgba = img.convert("RGBA")
         bg = Image.new("RGB", rgba.size, (255, 255, 255))
@@ -351,7 +358,6 @@ def utc_to_local_str(iso_str):
     except Exception:
         return iso_str
 
-# 图片公共处理【修复手机RGBA报错，处理移动端异常图片，健壮性增强】
 def process_img_files(files):
     preview_list = []
     if not files:
@@ -370,7 +376,6 @@ def process_img_files(files):
         st.error(f"图片预处理失败:{e}")
     return preview_list
 
-# --------------------------会话状态--------------------------
 if "preview_img_list" not in st.session_state:
     st.session_state["preview_img_list"] = []
 if "comment_img_bytes" not in st.session_state:
@@ -383,7 +388,6 @@ if "user" not in st.session_state:
 real_user = get_current_supabase_user()
 st.session_state.user = real_user
 
-# ======================未登录界面======================
 if st.session_state.user is None:
     st.title("漫展无料交换平台")
     st.divider()
@@ -440,7 +444,6 @@ if st.session_state.user is None:
                                     st.error(f"注册失败：{e2}")
     st.stop()
 
-# ======================已登录处理======================
 current_auth_user = st.session_state.user
 uid = current_auth_user.id
 profile_resp = supabase.table("users").select("*").eq("id", uid).execute()
@@ -456,7 +459,6 @@ if not data:
     supabase.auth.sign_out()
     st.session_state.user = None
     st.rerun()
-
 profile = data[0]
 nickname = profile.get("nickname")
 bio = profile.get("bio", "")
@@ -469,10 +471,8 @@ if not nickname:
         get_user_cached.clear()
         st.rerun()
     st.stop()
-
 is_fair_admin = profile.get("is_fair_admin", False)
 
-# 侧边栏
 with st.sidebar:
     st.subheader(nickname)
     st.metric("本场积分", profile.get("credit", 0))
@@ -490,7 +490,6 @@ tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
     "发布无料", "交换广场", "自由交换区", "柔造码区", "现场附近", "统计可视化", "个人中心"
 ])
 
-# ==========Tab1 发布无料【自定义成本 + 输入长度限制 +图片校验】==========
 with tab1:
     st.subheader("发布你的无料物料")
     with st.container(border=True):
@@ -531,7 +530,8 @@ with tab1:
                     "stock": stock,
                     "descr": descr.strip(),
                     "is_traveler": is_traveler,
-                    "image_urls": []
+                    "image_urls": [],
+                    "is_public": True
                 }
                 if use_custom_cost and custom_unit_cost_val is not None:
                     payload["custom_unit_cost"] = custom_unit_cost_val
@@ -549,11 +549,11 @@ with tab1:
                     payload["image_urls"] = img_urls
                 if upload_ok:
                     supabase.table("goods").insert(payload).execute()
+                    get_goods_cached.clear()
                     st.toast("发布成功，可以前往个人中心查看你的无料", icon="✅")
                     st.session_state["preview_img_list"] = []
                     st.rerun()
 
-# ==========Tab2 交换广场【原地取消想要 + st.dialog物料详情弹窗 + 用户弹窗新增该用户发布物料+发起交换意向弹窗】==========
 with tab2:
     st.subheader("交换广场｜筛选 + 加权排序")
     col_f1, col_f2, col_f3, col_f4 = st.columns(4)
@@ -574,6 +574,10 @@ with tab2:
         area_filter = st.selectbox("位置", ["全部", "仅同区域"])
 
     goods = get_goods_cached()
+    block_list_data = get_my_blocked_uids(uid)
+    blocked_uids = {x["blocked_id"] for x in block_list_data}
+    goods = [g for g in goods if g["owner_id"] not in blocked_uids]
+
     if ip_filter.strip():
         goods = [g for g in goods if ip_filter.lower() in g.get("ip", "").lower()]
     if tier_filter != "全部":
@@ -619,7 +623,6 @@ with tab2:
         "其他"
     ]
 
-    # 【新增：发起交换意向弹窗函数】
     @st.dialog("发起交换意向卡", width="medium")
     def dialog_create_swap_intent(target_owner_uid: str, target_good_id: str):
         my_own_goods = get_my_goods(uid)
@@ -657,138 +660,141 @@ with tab2:
             st.toast("交换意向卡已经发送给对方，等待对方处理", icon="✅")
             st.rerun()
 
+    @st.dialog("用户公开资料", width="large")
+    def show_user_dialog(owner_uid):
+        owner_u = get_user_cached(owner_uid)
+        owner_cn = owner_u.get("nickname", "匿名")
+        bio_text = owner_u.get("bio","") or "该用户暂未填写简介"
+        st.markdown(f"**昵称：{owner_cn}**")
+        st.markdown(f"信誉分：{owner_u.get('reputation',0)}")
+        is_blocked = owner_uid in blocked_uids
+        if owner_uid != uid:
+            if st.button("🚫解除拉黑" if is_blocked else "🚫拉黑该用户"):
+                res = toggle_block_user(uid, owner_uid)
+                st.toast("已解除拉黑" if not res else "已拉黑该用户，广场将不再看到对方物料")
+                st.rerun()
+        st.divider()
+        st.markdown(f"简介：{bio_text}")
+        st.divider()
+        st.subheader("该用户发布过的物料")
+        user_published = supabase.table("goods").select("*").eq("owner_id", owner_uid).eq("is_public",True).order("created_at",desc=True).execute().data or []
+        if not user_published:
+            st.info("该用户暂无发布物料")
+        for pub_good in user_published:
+            with st.container(border=True):
+                pu_img = pub_good.get("image_urls",[])
+                if pu_img:
+                    st.image(pu_img[0], width=240)
+                st.markdown(f"**{pub_good.get('name','未命名')}**｜库存 {pub_good.get('stock',0)}")
+                if owner_uid != uid:
+                    if st.button("📩发起交换意向卡", key=f"dialog_swap_{pub_good['id']}"):
+                        dialog_create_swap_intent(target_owner_uid=owner_uid, target_good_id=pub_good["id"])
+            st.divider()
+
+    @st.dialog("物料完整详情", width="large")
+    def show_good_dialog(it):
+        imgs = it.get("image_urls",[])
+        for img_u in imgs:
+            st.image(img_u)
+        st.subheader(it.get("name","无标题"))
+        st.markdown(f"IP：{it.get('ip','')}")
+        st.markdown(f"档位：{COST_TIER[it['tier']]['name']}｜库存：{it.get('stock',0)}｜想要：{want_count_map.get(it['id'],0)}")
+        st.divider()
+        st.markdown(f"**完整介绍**：{it.get('descr','无')}")
+        st.divider()
+        st.markdown("全部评论")
+        cmts = get_comments_good(it["id"])
+        for com in cmts:
+            cn_com = com.get("users",{}).get("nickname","匿名")
+            st.markdown(f"**{cn_com}**: {com['content']}")
+            if com.get("img_url"):
+                st.image(com["img_url"])
+
     if not goods:
-        st.info("暂无符合条件的无料")
-    for it in goods:
-        with st.container(border=True):
-            c1, c2, c3, c4 = st.columns([2, 1, 1, 1])
-            with c1:
-                urls = it.get("image_urls") or []
-                if urls:
-                    st.image(urls[0])
+        st.info("暂无符合条件的无料（可能被全部拉黑/筛选无结果）")
+    else:
+        cols = st.columns(2)
+        for idx, it in enumerate(goods):
+            with cols[idx % 2]:
                 owner_u = get_user_cached(it["owner_id"])
                 owner_cn = owner_u.get("nickname", "匿名")
                 owner_uid = it["owner_id"]
-                # 点击昵称打开用户公开资料弹窗【升级：展示该用户发布全部物料，每条带发起交换按钮】
+                urls = it.get("image_urls") or []
+                img_html = f'<div class="card-img-box"><img src="{urls[0]}" /></div>' if urls else '<div style="height:180px;background:#eee;display:flex;align-items:center;justify-content:center;">无图片</div>'
+                st.markdown(f'<div class="card-wrap">{img_html}<div class="card-body">',unsafe_allow_html=True)
                 if st.button(f"👤 {owner_cn}", key=f"usr_btn_{it['id']}"):
-                    @st.dialog("用户公开资料", width="large")
-                    def show_user_dialog():
-                        bio_text = owner_u.get("bio","") or "该用户暂未填写简介"
-                        st.markdown(f"**昵称：{owner_cn}**")
-                        st.markdown(f"信誉分：{owner_u.get('reputation',0)}")
-                        st.divider()
-                        st.markdown(f"简介：{bio_text}")
-                        st.divider()
-                        st.subheader("该用户发布过的物料")
-                        user_published = supabase.table("goods").select("*").eq("owner_id", owner_uid).order("created_at",desc=True).execute().data or []
-                        if not user_published:
-                            st.info("该用户暂无发布物料")
-                        for pub_good in user_published:
-                            with st.container(border=True):
-                                pu_img = pub_good.get("image_urls",[])
-                                if pu_img:
-                                    st.image(pu_img[0], width=240)
-                                st.markdown(f"**{pub_good.get('name','未命名')}**｜库存 {pub_good.get('stock',0)}")
-                                if owner_uid != uid:
-                                    if st.button("📩发起交换意向卡", key=f"dialog_swap_{pub_good['id']}"):
-                                        dialog_create_swap_intent(target_owner_uid=owner_uid, target_good_id=pub_good["id"])
-                            st.divider()
-                    show_user_dialog()
-
-                # 物料名称点击打开详情弹窗
+                    show_user_dialog(owner_uid)
                 if st.button(f"📄 {it.get('name','无标题')}", key=f"detail_btn_{it['id']}"):
-                    @st.dialog("物料完整详情", width="large")
-                    def show_good_dialog():
-                        imgs = it.get("image_urls",[])
-                        for img_u in imgs:
-                            st.image(img_u)
-                        st.subheader(it.get("name","无标题"))
-                        st.markdown(f"IP：{it.get('ip','')}")
-                        st.markdown(f"档位：{COST_TIER[it['tier']]['name']}｜库存：{it.get('stock',0)}｜想要：{want_count_map.get(it['id'],0)}")
-                        st.divider()
-                        st.markdown(f"**完整介绍**：{it.get('descr','无')}")
-                        st.divider()
-                        st.markdown("全部评论")
-                        cmts = get_comments_good(it["id"])
-                        for com in cmts:
-                            cn_com = com.get("users",{}).get("nickname","匿名")
-                            st.markdown(f"**{cn_com}**: {com['content']}")
-                            if com.get("img_url"):
-                                st.image(com["img_url"])
-                    show_good_dialog()
-                st.caption(f"{COST_TIER[it['tier']]['name']}｜库存 {it.get('stock', 0)}｜想要 {want_count_map.get(it['id'], 0)}")
-            with c2:
-                st.markdown(f"预估积分：**{get_item_effective_point(it)}**")
-            with c3:
-                has_want = user_has_wanted(uid, it["id"])
-                if not has_want:
-                    if st.button("❤️ 想要", key=f"want_{it['id']}"):
-                        with st.spinner("处理中..."):
+                    show_good_dialog(it)
+                st.caption(f"{COST_TIER[it['tier']]['name']}｜库存 {it.get('stock', 0)}｜想要 {want_count_map.get(it['id'], 0)}｜预估积分:{get_item_effective_point(it)}")
+                c_a,c_b,c_c = st.columns([1,1,1])
+                with c_a:
+                    has_want = user_has_wanted(uid, it["id"])
+                    if not has_want:
+                        if st.button("❤️ 想要", key=f"want_{it['id']}"):
                             toggle_vote(it["id"], uid)
-                        st.toast("已标记想要", icon="❤️")
-                        st.rerun()
-                else:
-                    if st.button("💔 取消想要", key=f"unwant_{it['id']}"):
-                        with st.spinner("处理中..."):
+                            st.rerun()
+                    else:
+                        if st.button("💔 取消想要", key=f"unwant_{it['id']}"):
                             toggle_vote(it["id"], uid)
-                        st.toast("已取消想要", icon="💔")
+                            st.rerun()
+                with c_b:
+                    if st.button("📩交换意向", key=f"swapbtn_{it['id']}"):
+                        dialog_create_swap_intent(owner_uid, it["id"])
+                with c_c:
+                    rep_open = st.checkbox("举报", key=f"repbox_{it['id']}")
+                if rep_open:
+                    sel_reason = st.selectbox("选择举报理由", report_reason_options, key=f"reason_{it['id']}")
+                    rep_text = st.text_area("补充描述（选填）", key=f"reptext_{it['id']}", max_chars=MAX_TEXT_LEN_LONG)
+                    if st.button("提交举报", key=f"submitrep_{it['id']}"):
+                        insert_report({
+                            "reporter": uid,
+                            "target_good": it["id"],
+                            "report_reason": sel_reason,
+                            "report_desc": rep_text.strip(),
+                            "status": "pending",
+                            "report_source":"goods"
+                        })
+                        st.toast("举报已提交，等待管理员审核",icon="⚠️")
                         st.rerun()
-            with c4:
-                rep_open = st.checkbox("举报", key=f"repbox_{it['id']}")
-            if rep_open:
-                sel_reason = st.selectbox("选择举报理由", report_reason_options, key=f"reason_{it['id']}")
-                rep_text = st.text_area("补充描述（选填）", key=f"reptext_{it['id']}", max_chars=MAX_TEXT_LEN_LONG)
-                if st.button("提交举报", key=f"submitrep_{it['id']}"):
-                    insert_report({
-                        "reporter": uid,
-                        "target_good": it["id"],
-                        "report_reason": sel_reason,
-                        "report_desc": rep_text.strip(),
-                        "status": "pending",
-                        "report_source":"goods"
-                    })
-                    st.toast("举报已提交，等待管理员审核",icon="⚠️")
-                    st.rerun()
-        # 评论区
-        with st.expander("留言评论"):
-            comment_file = st.file_uploader("评论附图(可选)", type=["png", "jpg", "jpeg"], key=f"comfu_{it['id']}")
-            comment_bytes = None
-            if comment_file:
-                blist = process_img_files([comment_file])
-                if blist:
-                    comment_bytes = blist[0]
-                    st.image(comment_bytes)
-            comment_input = st.text_area("写下你的留言", key=f"comtext_{it['id']}", max_chars=MAX_TEXT_LEN_SHORT)
-            if st.button("提交评论", key=f"comsubmit_{it['id']}") and comment_input.strip():
-                with st.spinner("提交评论..."):
-                    img_url = None
-                    if comment_bytes:
-                        class FakeFile:
-                            def __init__(self, b_bytes, name):
-                                self._buf = b_bytes
-                                self.name = name
-                            def getvalue(self):
-                                return self._buf
-                            @property
-                            def type(self):
-                                return "image/jpeg"
-                        fakef = FakeFile(comment_bytes, "comment.jpg")
-                        img_url = upload_image_to_storage(fakef)
-                    supabase.table("comment").insert({
-                        "goods_id": it["id"],
-                        "sender_uid": uid,
-                        "content": comment_input.strip(),
-                        "img_url": img_url
-                    }).execute()
-                st.toast("评论发布成功", icon="✅")
-                st.rerun()
-        st.divider()
-
-    # 发起交换意向（旧版保留兼容）
+                st.markdown("</div></div>",unsafe_allow_html=True)
+                with st.expander("留言评论"):
+                    comment_file = st.file_uploader("评论附图(可选)", type=["png", "jpg", "jpeg"], key=f"comfu_{it['id']}")
+                    comment_bytes = None
+                    if comment_file:
+                        blist = process_img_files([comment_file])
+                        if blist:
+                            comment_bytes = blist[0]
+                            st.image(comment_bytes)
+                    comment_input = st.text_area("写下你的留言", key=f"comtext_{it['id']}", max_chars=MAX_TEXT_LEN_SHORT)
+                    if st.button("提交评论", key=f"comsubmit_{it['id']}") and comment_input.strip():
+                        with st.spinner("提交评论..."):
+                            img_url = None
+                            if comment_bytes:
+                                class FakeFile:
+                                    def __init__(self, b_bytes, name):
+                                        self._buf = b_bytes
+                                        self.name = name
+                                    def getvalue(self):
+                                        return self._buf
+                                    @property
+                                    def type(self):
+                                        return "image/jpeg"
+                                fakef = FakeFile(comment_bytes, "comment.jpg")
+                                img_url = upload_image_to_storage(fakef)
+                            supabase.table("comment").insert({
+                                "goods_id": it["id"],
+                                "sender_uid": uid,
+                                "content": comment_input.strip(),
+                                "img_url": img_url
+                            }).execute()
+                        st.toast("评论发布成功", icon="✅")
+                        st.rerun()
+    st.divider()
     st.subheader("发起交换意向（渠道：意向卡）")
     goods_all = get_goods_cached()
     my_goods = [g for g in goods_all if g["owner_id"] == uid]
-    other_goods = [g for g in goods_all if g["owner_id"] != uid]
+    other_goods = [g for g in goods_all if g["owner_id"] != uid and g["owner_id"] not in blocked_uids]
     sel_my = st.selectbox("我方拿出", [g["id"] for g in my_goods], format_func=lambda x: next(g["name"] for g in my_goods if g["id"] == x)) if my_goods else None
     sel_target = st.selectbox("想要对方", [g["id"] for g in other_goods], format_func=lambda x: next(g["name"] for g in other_goods if g["id"] == x)) if other_goods else None
     if sel_my and sel_target and st.button("发起交换意向"):
@@ -810,7 +816,6 @@ with tab2:
             "confirm_to": False
         })
         st.toast("交换意向已发送",icon="✅")
-
     st.subheader("我发起出去待确认交换")
     reqs = get_swap_requests()
     my_outgoing = [r for r in reqs if r["status"] == "pending" and r["from_uid"] == uid]
@@ -821,18 +826,18 @@ with tab2:
         if st.button("我方确认完成", key=f"cf_{r['id']}"):
             update_swap_req(r["id"], {"confirm_from":True})
             st.rerun()
-        if r["confirm_from"] and r["confirm_to"]:
-            update_swap_req(r["id"], {"status":"done"})
+        fresh_req = supabase.table("swap_requests").select("*").eq("id",r["id"]).execute().data[0]
+        if fresh_req.get("confirm_from") and fresh_req.get("confirm_to") and fresh_req["status"]=="pending":
+            update_swap_req(fresh_req["id"], {"status":"done"})
             insert_swap_log({
-                "swap_id": r["id"],
-                "channel": r["channel"],
-                "gap": r["gap"],
-                "me_uid": r["from_uid"],
-                "other_uid": r["to_uid"]
+                "swap_id": fresh_req["id"],
+                "channel": fresh_req["channel"],
+                "gap": fresh_req["gap"],
+                "me_uid": fresh_req["from_uid"],
+                "other_uid": fresh_req["to_uid"]
             })
             st.success("交换意向已达成，请前往个人中心交换历史手动确认交换属实")
 
-# ==========Tab3 自由交换区==========
 with tab3:
     st.subheader("自由交换区")
     free_text = st.text_area("写你的意向卡", max_chars=MAX_TEXT_LEN_LONG)
@@ -857,7 +862,6 @@ with tab3:
                 st.toast("交换记录已保存",icon="✅")
                 st.rerun()
 
-# ==========Tab4 柔造码区==========
 with tab4:
     st.subheader("柔造码专区")
     with st.container(border=True):
@@ -914,7 +918,6 @@ with tab4:
                 st.toast("交换记录已保存",icon="✅")
                 st.rerun()
 
-# ==========Tab5 现场附近==========
 with tab5:
     st.subheader("附近广播")
     area_list = ["A馆", "B馆", "休息区", "场外"]
@@ -945,7 +948,6 @@ with tab5:
                 st.toast("交换记录已保存",icon="✅")
                 st.rerun()
 
-# ==========Tab6 统计可视化==========
 with tab6:
     st.subheader("指标统计")
     logs = supabase.table("swap_logs").select("*").execute().data or []
@@ -968,11 +970,11 @@ with tab6:
         plt.tight_layout()
         st.pyplot(fig)
 
-# ==========Tab7 个人中心【新增tab：收到的互换意向卡】==========
 with tab7:
     st.subheader("个人中心")
-    pc_tab1, pc_tab2, pc_tab_new_in, pc_tab3, pc_tab4 = st.tabs(["我的无料", "交换历史", "收到的互换意向卡", "活动场次", "账号设置"])
-
+    pc_tab1, pc_tab2, pc_tab_new_in, pc_tab_blacklist, pc_tab3, pc_tab4 = st.tabs([
+        "我的无料", "交换历史", "收到的互换意向卡", "黑名单管理", "活动场次", "账号设置"
+    ])
     with pc_tab1:
         sub_pub, sub_wish = st.tabs(["我发布的", "我想要的"])
         with sub_pub:
@@ -1007,6 +1009,7 @@ with tab7:
                                     st.markdown("确定要删除这条无料吗？删除不可恢复。")
                                     if st.button("✅确认删除"):
                                         delete_good(g["id"])
+                                        get_goods_cached.clear()
                                         st.rerun()
                                 confirm_del()
                     st.divider()
@@ -1042,7 +1045,6 @@ with tab7:
                                 st.toast("已取消想要",icon="💔")
                                 st.rerun()
                     st.divider()
-
     with pc_tab2:
         st.markdown("### 我的交换历史记录")
         my_logs = get_swap_logs_my(uid)
@@ -1099,8 +1101,6 @@ with tab7:
                     else:
                         st.caption("该记录无对应对方用户，不支持确认与纠纷举报")
                 st.divider()
-
-    # =========【新增tab：收到的互换意向卡】=========
     with pc_tab_new_in:
         st.markdown("### 📩收到别人发来的交换意向卡")
         all_req = get_swap_requests()
@@ -1129,7 +1129,6 @@ with tab7:
                         update_swap_req(req["id"], {"status":"rejected"})
                         st.toast("已婉拒该交换意向",icon="💔")
                         st.rerun()
-                # 如果双方都确认，自动标记done，写入交换日志
                 fresh_req = supabase.table("swap_requests").select("*").eq("id",req["id"]).execute().data[0]
                 if fresh_req.get("confirm_from") and fresh_req.get("confirm_to") and fresh_req["status"] == "pending":
                     update_swap_req(fresh_req["id"], {"status":"done"})
@@ -1142,7 +1141,25 @@ with tab7:
                     })
                     st.success("✅交换意向达成！请到交换历史确认交换完成，获取信誉分")
             st.divider()
-
+    with pc_tab_blacklist:
+        st.markdown("### 🚫我的黑名单（被拉黑用户的物料不会出现在交换广场）")
+        bl_resp = supabase.table("block_list").select("*").eq("blocker_id",str(uid)).order("created_at",desc=True).execute()
+        bl_rows = bl_resp.data or []
+        if not bl_rows:
+            st.info("你的黑名单为空")
+        else:
+            bid_list = [x["blocked_id"] for x in bl_rows]
+            prof_resp = supabase.table("users").select("id,nickname").in_("id", bid_list).execute()
+            prof_map = {p["id"]:p["nickname"] for p in prof_resp.data or []}
+            for bl in bl_rows:
+                bid = bl["blocked_id"]
+                b_nick = prof_map.get(bid,"未知用户")
+                with st.container(border=True):
+                    st.write(f"被拉黑用户：**{b_nick}** (`{bid}`)")
+                    if st.button("解除拉黑",key=f"unblock_{bl['id']}"):
+                        supabase.table("block_list").delete().eq("id",bl["id"]).execute()
+                        get_my_blocked_uids.clear()
+                        st.rerun()
     with pc_tab3:
         st.markdown("### 参加漫展场次历史")
         event_rows = supabase.table("user_event_record").select("*,fair(fair_name,hall_name)").eq("uid", uid).order("join_at", desc=True).execute().data or []
@@ -1179,7 +1196,6 @@ with tab7:
             }).execute()
             st.toast("申请已提交，等待审核",icon="✅")
             st.rerun()
-
     with pc_tab4:
         st.subheader("账号设置")
         new_edit_nick = st.text_input("修改昵称(CN)", value=nickname, max_chars=20)
@@ -1190,7 +1206,6 @@ with tab7:
             st.toast("账号设置已保存",icon="✅")
             st.rerun()
 
-    # ==========管理员后台面板==========
     if is_fair_admin:
         st.divider()
         st.subheader("漫展管理员后台面板")
@@ -1236,99 +1251,11 @@ with tab7:
                                     st.markdown("确认核实举报并扣减对方信誉-5？操作不可逆。")
                                     if st.button("✅确认执行"):
                                         reporter_uid = rep.get("reporter")
+                                        bad_uid = None
                                         if target_good_id:
-                                            g_data = supabase.table("goods").select("owner_id").eq("id",target_good_id).execute().data
-                                            if g_data:
-                                                bad_uid = g_data[0]["owner_id"]
+                                            g_data = supabase.table("goods").select("owner_id").eq("id",target_good_id).execute()
+                                            if g_data.data:
+                                                bad_uid = g_data.data[0]["owner_id"]
                                                 update_user_reputation(bad_uid, -5)
                                         elif target_swap_log_id:
-                                            l_data = supabase.table("swap_logs").select("me_uid,other_uid").eq("id",target_swap_log_id).execute().data
-                                            if l_data:
-                                                meuid = l_data[0]["me_uid"]
-                                                ouid = l_data[0]["other_uid"]
-                                                bad_uid = ouid if reporter_uid == meuid else meuid
-                                                update_user_reputation(bad_uid, -5)
-                                        supabase.table("reports").update({"status":"approved"}).eq("id",rep["id"]).execute()
-                                        st.rerun()
-                                confirm_punish()
-                        with c2:
-                            if st.button("驳回举报，不做处罚", key=f"rep_rej_{rep['id']}"):
-                                @st.dialog("确认驳回", width="small")
-                                def confirm_rej():
-                                    st.markdown("确认驳回这条举报，不对任何人做处罚？")
-                                    if st.button("✅确认驳回"):
-                                        supabase.table("reports").update({"status":"rejected"}).eq("id",rep["id"]).execute()
-                                        st.rerun()
-                                confirm_rej()
-        with adm_tab2:
-            try:
-                apply_list = supabase.table("admin_apply").select("*").eq("status", "pending").execute().data or []
-                for item in apply_list:
-                    u_info = get_user_cached(item["apply_uid"])
-                    item["nickname"] = u_info.get("nickname","匿名用户")
-            except Exception as err:
-                st.warning(f"管理员申请加载失败：{err}")
-                apply_list = []
-            if not apply_list:
-                st.info("暂无待审核管理员申请")
-            else:
-                for apply in apply_list:
-                    with st.container(border=True):
-                        st.markdown(f"申请人：{apply['nickname']}")
-                        st.markdown(f"申请说明：{apply.get('apply_text','')}")
-                        c1,c2 = st.columns(2)
-                        with c1:
-                            if st.button("通过申请",key=f"adm_ok_{apply['id']}"):
-                                supabase.table("users").update({"is_fair_admin":True}).eq("id",apply["apply_uid"]).execute()
-                                supabase.table("admin_apply").update({"status":"approved"}).eq("id",apply["id"]).execute()
-                                st.rerun()
-                        with c2:
-                            if st.button("驳回申请",key=f"adm_no_{apply['id']}"):
-                                supabase.table("admin_apply").update({"status":"rejected"}).eq("id",apply["id"]).execute()
-                                st.rerun()
-        with adm_tab3:
-            st.subheader("新增漫展展厅")
-            f_name = st.text_input("漫展名称",max_chars=100)
-            f_hall = st.text_input("展厅名称",max_chars=100)
-            if st.button("写入展厅") and f_name.strip() and f_hall.strip():
-                supabase.table("fair").insert({"fair_name":f_name.strip(),"hall_name":f_hall.strip(),"admin_uid":uid}).execute()
-                st.toast("展厅录入成功",icon="✅")
-                st.rerun()
-            st.markdown("已有展厅列表")
-            fair_list = supabase.table("fair").select("*").execute().data or []
-            for f in fair_list:
-                st.write(f"{f.get('fair_name')} - {f.get('hall_name')}")
-        with adm_tab4:
-            st.info("管理员可删除全部无料，普通用户只能删除自己发布的")
-            try:
-                all_goods = supabase.table("goods").select("*,owner:owner_id(nickname)").order("created_at", desc=True).execute().data or []
-            except Exception as e:
-                st.warning(f"物料列表加载失败：{e}")
-                all_goods = []
-            if not all_goods:
-                st.info("平台暂无物料")
-            else:
-                for idx,g in enumerate(all_goods):
-                    owner_name = g.get("owner",{}).get("nickname","未知")
-                    with st.container(border=True):
-                        c_img,c_info,c_operate = st.columns([1.2,2,1])
-                        with c_img:
-                            img_list = g.get("image_urls") or []
-                            if len(img_list)>0:
-                                st.image(img_list[0])
-                            else:
-                                st.caption("无图片")
-                        with c_info:
-                            st.markdown(f"【发布人:{owner_name}】**{g.get('name','未命名')}**")
-                            st.caption(f"IP标签：{g.get('ip','无')}｜库存：{g.get('stock',0)}")
-                        with c_operate:
-                            admin_del_key = f"admin_good_del_{g['id']}_{idx}"
-                            if st.button("删除物料",key=admin_del_key):
-                                @st.dialog("管理员确认删除",width="small")
-                                def admin_del_dialog():
-                                    st.markdown("⚠️确认删除该物料，删除数据不可恢复！")
-                                    if st.button("确认永久删除"):
-                                        delete_good(g["id"])
-                                        st.rerun()
-                                admin_del_dialog()
-                    st.divider()
+                                            l_data = supabase.table
