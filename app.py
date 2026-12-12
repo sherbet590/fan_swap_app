@@ -82,13 +82,15 @@ SUPABASE_URL = st.secrets.get("SUPABASE_URL") or os.getenv("SUPABASE_URL")
 SUPABASE_ANON_KEY = st.secrets.get("SUPABASE_ANON_KEY") or os.getenv("SUPABASE_ANON_KEY")
 SUPABASE_SERVICE_ROLE_KEY = st.secrets.get("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
 
-@st.cache_resource
-def get_supabase() -> Client:
+# 每个访客独立客户端，不会串号
+if "supabase" not in st.session_state:
     if not SUPABASE_URL or not SUPABASE_ANON_KEY:
-        raise Exception("环境变量读取失败，请检查.env配置")
-    return create_client(SUPABASE_URL, SUPABASE_ANON_KEY)
+        st.error("环境变量读取失败，请检查配置")
+        st.stop()
+    st.session_state["supabase"] = create_client(SUPABASE_URL, SUPABASE_ANON_KEY)
 
-supabase = get_supabase()
+supabase = st.session_state["supabase"]
+
 
 @st.cache_resource(show_spinner=False)
 def get_admin_supabase() -> Client:
@@ -445,15 +447,25 @@ if st.session_state.user is None:
     st.stop()
 
 current_auth_user = st.session_state.user
-uid = current_auth_user.id
+uid = str(current_auth_user.id)
 profile_resp = supabase.table("users").select("*").eq("id", uid).execute()
-data = profile_resp.data
+data = profile_resp.data or []
+
+# 创建登录用户尚未建立的资料；同时兼容 auth metadata 缺失或为空的情况。
 if not data:
-    meta_nick = current_auth_user.user_metadata.get("nickname", "匿名")
-    supabase.table("users").insert({"id": uid, "nickname": meta_nick, "bio": ""}).execute()
-    get_user_cached.clear()
-    profile_resp = supabase.table("users").select("*").eq("id", uid).execute()
-    data = profile_resp.data
+    user_metadata = getattr(current_auth_user, "user_metadata", None) or {}
+    meta_nick = str(user_metadata.get("nickname", "")).strip() or "匿名"
+    try:
+        supabase.table("users").upsert(
+            {"id": uid, "nickname": meta_nick, "bio": ""},
+            on_conflict="id"
+        ).execute()
+        profile_resp = supabase.table("users").select("*").eq("id", uid).execute()
+        data = profile_resp.data or []
+    except Exception:
+        profile_resp = supabase.table("users").select("*").eq("id", uid).execute()
+        data = profile_resp.data or []
+
 if not data:
     st.error("无法读取用户资料，请重新注册")
     supabase.auth.sign_out()
